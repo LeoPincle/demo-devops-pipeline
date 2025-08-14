@@ -1,0 +1,4 @@
+flask==2.3.*
+gunicorn==21.2.*
+prometheus-client==0.20.*
+pytest==8.2.*

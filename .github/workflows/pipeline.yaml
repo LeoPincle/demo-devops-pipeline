@@ -1,0 +1,23 @@
+name: CI-CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v3
+
+    - name: Build Docker Image
+      run: docker build -t localhost:5000/demo-app:${{ github.sha }} -f docker/Dockerfile .
+
+    - name: Push to Local Registry
+      run: docker push localhost:5000/demo-app:${{ github.sha }}
+
+    - name: Update Kubernetes
+      run: |
+        sed -i "s|localhost:5000/demo-app:.*|localhost:5000/demo-app:${{ github.sha }}|g" k8s/deployment.yaml
+        kubectl apply -f k8s/deployment.yaml

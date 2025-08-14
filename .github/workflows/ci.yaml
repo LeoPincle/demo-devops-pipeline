@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'feature/*'
+  pull_request:
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository }}/python-app
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: pytest -q
+
+  # Solo corre en push a main/develop
+  build-and-push:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+          labels: ${{ steps.meta.outputs.labels }}
+
+  kind-integration:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      CLUSTER_NAME: devops-ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.29.0'
+
+      - name: Setup kind
+        uses: helm/kind-action@v1
+        with:
+          version: v0.23.0
+          config: k8s/kind-config.yaml
+          cluster_name: ${{ env.CLUSTER_NAME }}
+
+      - name: Deploy to kind
+        run: |
+          if [[ "${{ github.event_name }}" == "push" && ( "${GITHUB_REF}" == "refs/heads/main" || "${GITHUB_REF}" == "refs/heads/develop" ) ]]; then
+            IMAGE_REF="${{ env.IMAGE_NAME }}:${{ github.sha }}"
+            bash scripts/ci-deploy.sh "${IMAGE_REF}"
+          else
+            # En PR, usamos imagen local construida en runner
+            docker build -t my-python-app:ci-test -f docker/Dockerfile .
+            kind load docker-image my-python-app:ci-test --name "${CLUSTER_NAME}"
+            kubectl apply -f k8s/deployment-local.yaml
+            kubectl apply -f k8s/service.yaml
+            kubectl rollout status deployment/python-app --timeout=120s
+          fi
+
+      - name: Smoke test
+        run: bash scripts/smoke_test.sh
